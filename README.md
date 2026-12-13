@@ -56,6 +56,8 @@ Env:
 ## Rules it enforces
 
 - The message must be non-empty and at most 2000 chars.
+- The owner copy rides the **sender's** bot: `felicity -> gideon` arrives on felicity's bot,
+  `gideon -> felicity` on gideon's, so the chat itself says who spoke.
 - Delivery is via the same session prompt endpoint a wake uses, so the target agent wakes
   and acts on it exactly as it would on a Telegram message.
 - `oc2 send` refuses `agent -> other agent` sends outright; this MCP is the only path.
