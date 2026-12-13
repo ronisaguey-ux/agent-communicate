@@ -1,71 +1,96 @@
 #!/usr/bin/env node
 /**
- * agent-communicate — the one sanctioned way for one agent to message another.
+ * agent-communicate — one sanctioned way for one agent to message another.
  *
- * Owner rule (2026-12-13): an agent names the target agent and the message; this server
- * delivers it into that agent's pinned tmux/OpenCode session AND forwards a copy to the
- * owner's Telegram, so a hand-off can never happen invisibly.
+ * An agent names a target agent and a message; this server delivers it into that agent's
+ * pinned session and copies it to a human's chat as `sender--> target: message`, so no
+ * hand-off happens invisibly. Nothing here is tied to one machine, one person or one bot:
+ * roots, pin files, names, alias rules and the relay command all come from config.
  *
- * Talks MCP (newline-delimited JSON-RPC 2.0) over stdio, no runtime dependencies.
+ * Talks MCP (newline-delimited JSON-RPC 2.0) over stdio. No runtime dependencies.
  *
  * Tools
  *   message_agent {agent, message}  deliver + forward, return the delivery result
- *   list_agents   {}                names and pinned session ids this box knows
+ *   list_agents   {}                names and pinned session ids this config knows
  *   whoami        {}                which agent this process speaks for
  *
- * Sender identity comes from $AGENT_NAME (the compactor wrapper exports it for every
- * agent) and from the working directory as a fallback.
+ * Config resolution, first hit wins:
+ *   $AGENT_COMM_CONFIG
+ *   $XDG_CONFIG_HOME/agent-communicate/config.json
+ *   ~/.config/agent-communicate/config.json
+ * A missing file is fine: the defaults scan the working directory for agents and read the
+ * OpenCode service descriptor from the standard XDG state path. See config.example.json.
  */
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { join, basename } from "node:path";
+import { join, basename, resolve } from "node:path";
 import { createInterface } from "node:readline";
 
 const HOME: string = homedir();
-const SERVICE_JSON: string = process.env.AGENT_COMM_SERVICE || join(HOME, ".local/state/opencode/service.json");
-const GIDEON_PIN: string = join(HOME, ".local/state/opencode/openbot_session");
-const TELE_SENDER: string = process.env.AGENT_COMM_TELE || join(HOME, ".local/bin/tele-send-agent");
-const MAX_CHARS = 2000;
 const SESSION_RE = /^ses_[A-Za-z0-9]+$/;
+const DEFAULT_MAX_CHARS = 2000;
 
-// Every place a pinfile can live on this box. Overridable for another machine.
-const ROOTS: string[] = (process.env.AGENT_COMM_ROOTS || [
-  "/home/roni/Roni_workspace",
-  "/home/roni/Roni_workspace/agents",
-  "/home/roni/Roni_workspace/agents/live",
-].join(":")).split(":").filter(Boolean);
-const PIN_FILES: string[] = ["state/session_id", "state/attach_session"];
+interface Config {
+  roots: string[];
+  pinFiles: string[];
+  selfPin?: string;
+  selfName: string;
+  displayNames: Record<string, string>;
+  aliases: Record<string, string>;
+  fallbackSender: string;
+  teleSend: string[];
+  serviceJson: string;
+  maxChars: number;
+}
 
-const ALIASES: Record<string, string> = {
-  felicity: "felicity", bugbounty: "felicity", dave: "george", george: "george",
-  rory: "mick", mickrory: "mick", mick: "mick", krabs: "mrkrabs",
-};
+function readConfigFile(path: string): Partial<Config> | undefined {
+  try { return JSON.parse(readFileSync(path, "utf8")) as Partial<Config>; } catch { return undefined; }
+}
 
-// Directory -> the name the owner and the agents actually use.
-const DISPLAY: Record<string, string> = {
-  bugbounty: "felicity", frank: "frank", gary: "gary", george: "george", jimmy: "jimmy",
-  mick: "mick", mr: "mrkrabs", roz: "roz", shrek: "shrek", acer: "acer",
-};
+function locateConfig(): Partial<Config> {
+  const explicit = process.env.AGENT_COMM_CONFIG;
+  if (explicit) return readConfigFile(explicit) ?? {};
+  const xdg = process.env.XDG_CONFIG_HOME || join(HOME, ".config");
+  return readConfigFile(join(xdg, "agent-communicate", "config.json")) ?? {};
+}
+
+function loadConfig(): Config {
+  const file = locateConfig();
+  const envRoots = (process.env.AGENT_COMM_ROOTS || "").split(":").map((s) => s.trim()).filter(Boolean);
+  return {
+    roots: envRoots.length ? envRoots : (file.roots ?? [process.cwd()]),
+    pinFiles: file.pinFiles ?? ["state/session_id", "state/attach_session"],
+    selfPin: file.selfPin ? resolve(file.selfPin.replace(/^~/, HOME)) : undefined,
+    selfName: file.selfName ?? "self",
+    displayNames: file.displayNames ?? {},
+    aliases: file.aliases ?? {},
+    fallbackSender: file.fallbackSender ?? "unknown",
+    teleSend: file.teleSend ?? [],
+    serviceJson: process.env.AGENT_COMM_SERVICE || file.serviceJson
+      || join(process.env.XDG_STATE_HOME || join(HOME, ".local/state"), "opencode", "service.json"),
+    maxChars: file.maxChars ?? DEFAULT_MAX_CHARS,
+  };
+}
+
+const CONFIG: Config = loadConfig();
 
 interface AgentRef { dir: string; session: string }
 
 function nameOf(dir: string): string {
-  const base = basename(dir).replace(/_agent$/, "").toLowerCase();
-  const key = base.split("_")[0];
-  return DISPLAY[key] || key;
+  return CONFIG.displayNames[basename(dir)] ?? basename(dir);
 }
 
-/** agent name -> session for every pinned agent on the box, plus gideon. */
+/** Every pinned agent this config can see. */
 function agents(): Map<string, AgentRef> {
   const out = new Map<string, AgentRef>();
-  for (const root of ROOTS) {
+  for (const root of CONFIG.roots) {
     let entries;
-    try { entries = readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    try { entries = readdirSync(resolve(root), { withFileTypes: true }); } catch { continue; }
     for (const ent of entries) {
       if (!ent.isDirectory()) continue;
-      const dir = join(root, ent.name);
-      for (const rel of PIN_FILES) {
+      const dir = join(resolve(root), ent.name);
+      for (const rel of CONFIG.pinFiles) {
         const p = join(dir, rel);
         if (!existsSync(p)) continue;
         const sid = (readFileSync(p, "utf8").trim().split("\n")[0] || "").trim();
@@ -73,50 +98,47 @@ function agents(): Map<string, AgentRef> {
       }
     }
   }
-  try {
-    const sid = readFileSync(GIDEON_PIN, "utf8").trim().split("\n")[0].trim();
-    if (sid && SESSION_RE.test(sid)) out.set("gideon", { dir: HOME, session: sid });
-  } catch { /* no pin */ }
+  if (CONFIG.selfPin && existsSync(CONFIG.selfPin)) {
+    const sid = (readFileSync(CONFIG.selfPin, "utf8").trim().split("\n")[0] || "").trim();
+    if (sid && SESSION_RE.test(sid)) out.set(CONFIG.selfName, { dir: HOME, session: sid });
+  }
   return out;
 }
 
+function normalise(name: unknown): string {
+  return String(name ?? "").trim().toLowerCase().replace(/[\s_-]/g, "");
+}
+
 function resolveAgent(name: unknown): { agent: string } & AgentRef {
-  const want = String(name ?? "").trim().toLowerCase().replace(/_agent$/, "").replace(/[\s_-]/g, "");
+  const want = normalise(name);
   if (!want) throw new Error("agent name is required");
   const all = agents();
-  const key = ALIASES[want] ?? want;
-  const exact = all.get(key);
-  if (exact) return { agent: key, ...exact };
-  for (const [k, v] of all) if (k.startsWith(key) || key.startsWith(k)) return { agent: k, ...v };
+  const key = CONFIG.aliases[want] ?? want;
+  for (const [k, v] of all) if (normalise(k) === key) return { agent: k, ...v };
+  for (const [k, v] of all) { const n = normalise(k); if (n.startsWith(key) || key.startsWith(n)) return { agent: k, ...v }; }
   throw new Error("unknown agent " + JSON.stringify(name) + "; known: " + [...all.keys()].sort().join(", "));
 }
 
 /** Who is sending. AGENT_NAME wins; the working directory is the fallback. */
 function sender(): string {
-  const env = (process.env.AGENT_NAME || "").trim().toLowerCase();
+  const env = normalise(process.env.AGENT_NAME);
   if (env) return env;
   const cwd = process.cwd();
   for (const [name, v] of agents()) {
     if (cwd === v.dir || cwd.startsWith(v.dir + "/")) return name;
   }
-  return "unknown";
-}
-
-function service(): { url: string; password: string } {
-  const d = JSON.parse(readFileSync(SERVICE_JSON, "utf8")) as { url?: string; password?: string };
-  return { url: String(d.url || "").replace(/\/+$/, ""), password: String(d.password || "") };
+  return CONFIG.fallbackSender;
 }
 
 /** Deliver into the target agent's own session, exactly as a wake would. */
 async function deliver(session: string, text: string): Promise<true> {
-  const svc = service();
-  if (!svc.url) throw new Error("no service url in " + SERVICE_JSON);
-  const res = await fetch(svc.url + "/api/session/" + session + "/prompt", {
+  const svc = JSON.parse(readFileSync(CONFIG.serviceJson, "utf8")) as { url?: string; password?: string };
+  const url = String(svc.url || "").replace(/\/+$/, "");
+  if (!url) throw new Error("no url in " + CONFIG.serviceJson);
+  const auth = Buffer.from("opencode:" + String(svc.password || "")).toString("base64");
+  const res = await fetch(url + "/api/session/" + session + "/prompt", {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      authorization: "Basic " + Buffer.from("opencode:" + svc.password).toString("base64"),
-    },
+    headers: { "content-type": "application/json", authorization: "Basic " + auth },
     body: JSON.stringify({ text, delivery: "steer" }),
     signal: AbortSignal.timeout(60000),
   });
@@ -125,17 +147,15 @@ async function deliver(session: string, text: string): Promise<true> {
 }
 
 /**
- * Forward a copy to the owner. Never blocks, never fails the send.
- *
- * Owner rule (2026-12-13): the alert rides the SENDER's bot, so he can tell who spoke by
- * which chat it arrived on. felicity -> gideon lands on felicity's bot; gideon -> felicity
- * lands on gideon's. A sender with no bot of its own (a system caller) falls back to mine.
+ * Forward a copy to the human. The copy rides the SENDER's channel when the relay command
+ * is configured for it, so the chat it arrives in says who spoke; an unnamed sender falls
+ * back to fallbackSender. Never blocks, never fails the send.
  */
 function forward(from: string, to: string, text: string): void {
+  if (!CONFIG.teleSend.length) return;
   const note = from + "--> " + to + ": " + text.replace(/\s+/g, " ").slice(0, 1200);
-  const bot = from === "unknown" ? "gideon" : from;
   try {
-    const p = spawn(TELE_SENDER, [bot, note], { detached: true, stdio: "ignore" });
+    const p = spawn(CONFIG.teleSend[0], [...CONFIG.teleSend.slice(1), from, note], { detached: true, stdio: "ignore" });
     p.unref();
   } catch { /* relay is best effort; the send result is what matters */ }
 }
@@ -146,19 +166,19 @@ const TOOLS: ToolDef[] = [
   {
     name: "message_agent",
     description:
-      "Message another agent by name. Delivers the text into that agent's own live session and forwards a copy to the owner's Telegram. Use this for every agent-to-agent hand-off; do not ship raw session ids.",
+      "Message another agent by name. Delivers the text into that agent's own live session and forwards a copy to the human. Use this for agent-to-agent hand-offs; do not ship raw session ids.",
     inputSchema: {
       type: "object",
       properties: {
-        agent: { type: "string", description: "Target agent name, e.g. felicity, frank, gary, george, jimmy, mick, gideon." },
-        message: { type: "string", description: "What to tell them. Be exact: file, change, done-when. Under 2000 chars." },
+        agent: { type: "string", description: "Target agent name. list_agents shows the valid names." },
+        message: { type: "string", description: "What to tell them. Be exact: file, change, done-when." },
       },
       required: ["agent", "message"],
     },
   },
   {
     name: "list_agents",
-    description: "List the agents this box can message, with their pinned session ids.",
+    description: "List the agents this config can message, with their pinned session ids.",
     inputSchema: { type: "object", properties: {} },
   },
   {
@@ -177,12 +197,12 @@ async function call(name: string, args: Record<string, unknown>): Promise<unknow
   if (name === "message_agent") {
     const text = String(args.message || "").trim();
     if (!text) throw new Error("message is required");
-    if (text.length > MAX_CHARS) throw new Error("message is " + text.length + " chars; limit is " + MAX_CHARS);
+    if (text.length > CONFIG.maxChars) throw new Error("message is " + text.length + " chars; limit is " + CONFIG.maxChars);
     const from = sender();
     const t = resolveAgent(args.agent);
     await deliver(t.session, text);
     forward(from, t.agent, text);
-    return { ok: true, from, to: t.agent, session: t.session, forwarded_to_owner: from !== t.agent };
+    return { ok: true, from, to: t.agent, session: t.session, forwarded: CONFIG.teleSend.length > 0 };
   }
   throw new Error("unknown tool " + name);
 }
@@ -203,7 +223,7 @@ rl.on("line", (line: string) => {
           result: {
             protocolVersion: msg.params?.protocolVersion || "2025-06-18",
             capabilities: { tools: {} },
-            serverInfo: { name: "agent-communicate", version: "1.0.0", description: "Name an agent, send a message; it is delivered into their session and copied to the owner." },
+            serverInfo: { name: "agent-communicate", version: "1.1.0", description: "Name an agent, send a message; it is delivered into their session and copied to the human." },
           },
         });
         return;
