@@ -1,0 +1,12 @@
+{
+  "roots": ["/home/you/agents", "/home/you/agents/live"],
+  "pinFiles": ["state/session_id", "state/attach_session"],
+  "selfPin": "~/.local/state/opencode/session_id",
+  "selfName": "me",
+  "displayNames": { "my_coder_agent": "coder", "my_ops_agent": "ops" },
+  "aliases": { "bot": "ops" },
+  "fallbackSender": "unknown",
+  "teleSend": ["/usr/local/bin/tele-send-agent"],
+  "serviceJson": "~/.local/state/opencode/service.json",
+  "maxChars": 2000
+}
