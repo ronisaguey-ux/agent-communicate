@@ -1,0 +1,10 @@
+{
+  "name": "agent-communicate",
+  "version": "1.0.0",
+  "description": "MCP server: message another agent by name, deliver into their session, copy the owner.",
+  "type": "module",
+  "bin": { "agent-communicate": "server.mjs" },
+  "files": ["server.mjs", "README.md"],
+  "license": "MIT",
+  "engines": { "node": ">=22" }
+}
