@@ -3,8 +3,10 @@
   "version": "1.0.0",
   "description": "MCP server: message another agent by name, deliver into their session, copy the owner.",
   "type": "module",
-  "bin": { "agent-communicate": "server.mjs" },
-  "files": ["server.mjs", "README.md"],
+  "bin": { "agent-communicate": "dist/server.js" },
+  "files": ["dist", "README.md"],
+  "scripts": { "build": "tsgo -p tsconfig.json", "prepare": "npm run build" },
+  "devDependencies": { "@typescript/native-preview": "^7.0.0-dev.20260707.2", "@types/node": "^22.20.7" },
   "license": "MIT",
   "engines": { "node": ">=22" }
 }
