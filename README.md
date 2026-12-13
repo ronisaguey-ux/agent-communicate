@@ -67,3 +67,14 @@ Env:
 - Delivery is via the same session prompt endpoint a wake uses, so the target agent wakes
   and acts on it exactly as it would on a Telegram message.
 - `oc2 send` refuses `agent -> other agent` sends outright; this MCP is the only path.
+
+## Our stack
+
+Built inside our own agent stack and recommended alongside it:
+
+- [tool-call-compactor](https://github.com/ronisaguey-ux/tool-call-compactor) — one MCP entry point for the agent: grouped tools, budgeted results, a single config line.
+- [wake-condom](https://github.com/ronisaguey-ux/wake-condom) — delivers a wake into a pinned agent session, budget-checked and quiet-hours aware.
+- [commit-condom](https://github.com/ronisaguey-ux/commit-condom) — the pre-push gate these commits go through: file and line caps, conventional subjects, secret scan.
+
+This project still runs standalone, but outside that stack you re-wire delivery, model fallback
+and the commit gate yourself.
