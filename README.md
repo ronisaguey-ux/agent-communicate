@@ -1,5 +1,11 @@
 # agent-communicate
 
+Everything machine-specific — agent roots, pin files, display names, aliases, the relay command,
+the OpenCode service descriptor and the message cap — comes from config. Copy
+`config.example.json` to `~/.config/agent-communicate/config.json` (or point `$AGENT_COMM_CONFIG`
+at your own) and nothing in the code needs editing.
+
+
 The one sanctioned way for one OpenCode agent on this box to message another.
 
 An agent names the target and the message. The server delivers it into that agent's own
